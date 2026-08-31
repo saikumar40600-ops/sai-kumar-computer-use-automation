@@ -96,8 +96,10 @@ def test_output_must_reference_existing_step():
 
 
 def test_signature_reads_like_a_function():
+    read_step = _step(action=ActionType.READ, output_name="ref")
     cap = _capability(
-        outputs=[OutputField(name="ref", description="d", source_step_id="s01")]
+        steps=[read_step],
+        outputs=[OutputField(name="ref", description="d", source_step_id="s01")],
     )
     assert cap.signature() == "cap_test(member_id: string) -> {ref: string}"
 
@@ -105,3 +107,29 @@ def test_signature_reads_like_a_function():
 def test_locator_chain_requires_at_least_one():
     with pytest.raises(ValidationError):
         ElementTarget(description="empty", locators=[])
+
+
+@pytest.mark.parametrize(
+    ("action", "overrides", "message"),
+    [
+        (ActionType.CLICK, {"target": None}, "requires a target"),
+        (ActionType.FILL, {"value_template": None}, "requires value_template"),
+        (ActionType.NAVIGATE, {"target": None}, "requires url_template"),
+        (ActionType.READ, {"output_name": None}, "requires output_name"),
+    ],
+)
+def test_step_action_contract_is_enforced(action, overrides, message):
+    with pytest.raises(ValidationError, match=message):
+        _step(action=action, **overrides)
+
+
+def test_output_must_reference_matching_read_step():
+    with pytest.raises(ValidationError, match="must reference a read step"):
+        _capability(
+            outputs=[OutputField(name="x", description="d", source_step_id="s01")]
+        )
+
+
+def test_entry_url_template_references_declared_inputs_only():
+    with pytest.raises(ValidationError, match="entry_url_template"):
+        _capability(entry_url_template="http://127.0.0.1:5000/{missing}")

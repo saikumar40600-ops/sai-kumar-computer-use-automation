@@ -53,7 +53,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 SCHEMA_VERSION = "1.0"
 
@@ -191,11 +191,33 @@ class Step(BaseModel):
     )
     wait_timeout_ms: int = Field(
         default=5000,
+        gt=0,
         description=(
             "Budget for the checkpoint to become true. Waiting is always "
             "condition-based (wait for the asserted state), never sleep()."
         ),
     )
+
+    @model_validator(mode="after")
+    def _action_contract(self) -> "Step":
+        target_actions = {
+            ActionType.CLICK,
+            ActionType.FILL,
+            ActionType.SELECT,
+            ActionType.PRESS,
+            ActionType.READ,
+        }
+        if self.action in target_actions and self.target is None:
+            raise ValueError(f"{self.action.value} step requires a target")
+        if self.action == ActionType.NAVIGATE and not self.url_template:
+            raise ValueError("navigate step requires url_template")
+        if self.action in {ActionType.FILL, ActionType.SELECT} and self.value_template is None:
+            raise ValueError(f"{self.action.value} step requires value_template")
+        if self.action == ActionType.READ and not self.output_name:
+            raise ValueError("read step requires output_name")
+        if self.action != ActionType.READ and self.output_name is not None:
+            raise ValueError("output_name is only valid on read steps")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +297,13 @@ class RecoveryRule(BaseModel):
     detector: StateProbe
     action_kind: RecoveryActionKind
     action_target: ElementTarget | None = None
-    max_applications: int = 2
+    max_applications: int = Field(default=2, ge=1)
+
+    @model_validator(mode="after")
+    def _recovery_contract(self) -> "RecoveryRule":
+        if self.action_kind == RecoveryActionKind.CLICK and self.action_target is None:
+            raise ValueError("click recovery requires action_target")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +332,7 @@ class Capability(BaseModel):
     capability_id: str = Field(description="Stable slug, e.g. 'open_sub_account'.")
     version: int = Field(
         default=1,
+        ge=1,
         description="Version of this recorded flow; bumped on re-record.",
     )
     name: str
@@ -332,24 +361,65 @@ class Capability(BaseModel):
             raise ValueError("step ids must be unique")
         return v
 
+    @field_validator("schema_version")
+    @classmethod
+    def _supported_schema_version(cls, value: str) -> str:
+        if value != SCHEMA_VERSION:
+            raise ValueError(
+                f"unsupported schema_version {value!r}; runtime supports {SCHEMA_VERSION!r}"
+            )
+        return value
+
     def model_post_init(self, __context) -> None:  # noqa: D105
-        step_ids = {s.id for s in self.steps}
+        input_names = [p.name for p in self.inputs]
+        output_names = [o.name for o in self.outputs]
+        outcome_codes = [o.code for o in self.business_outcomes]
+        recovery_ids = [r.id for r in self.recovery_rules]
+        for label, values in (
+            ("input names", input_names),
+            ("output names", output_names),
+            ("business outcome codes", outcome_codes),
+            ("recovery rule ids", recovery_ids),
+        ):
+            if len(values) != len(set(values)):
+                raise ValueError(f"{label} must be unique")
+
+        steps_by_id = {s.id: s for s in self.steps}
+        step_ids = set(steps_by_id)
         for out in self.outputs:
             if out.source_step_id not in step_ids:
                 raise ValueError(
                     f"output '{out.name}' references unknown step "
                     f"'{out.source_step_id}'"
                 )
-        declared = {p.name for p in self.inputs}
+            source = steps_by_id[out.source_step_id]
+            if source.action != ActionType.READ or source.output_name != out.name:
+                raise ValueError(
+                    f"output '{out.name}' must reference a read step whose "
+                    "output_name matches"
+                )
+
+        declared_outputs = set(output_names)
+        for step in self.steps:
+            if step.action == ActionType.READ and step.output_name not in declared_outputs:
+                raise ValueError(
+                    f"read step '{step.id}' references undeclared output "
+                    f"'{step.output_name}'"
+                )
+
+        declared = set(input_names)
+        templates = [("entry_url_template", self.entry_url_template)]
         for s in self.steps:
-            for tmpl in (s.value_template, s.url_template):
-                if tmpl:
-                    for ref in _template_refs(tmpl):
-                        if ref not in declared:
-                            raise ValueError(
-                                f"step '{s.id}' references undeclared input "
-                                f"'{{{ref}}}'"
-                            )
+            templates.extend(
+                [(f"step '{s.id}'", s.value_template), (f"step '{s.id}'", s.url_template)]
+            )
+        for owner, tmpl in templates:
+            if tmpl:
+                for ref in _template_refs(tmpl):
+                    if ref not in declared:
+                        raise ValueError(
+                            f"{owner} references undeclared input '{{{ref}}}'"
+                        )
 
     # Convenience -----------------------------------------------------------
 

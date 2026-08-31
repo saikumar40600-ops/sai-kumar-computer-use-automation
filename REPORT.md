@@ -146,7 +146,10 @@ model is not.
 Everything funnels through one `PolicyGate` choke point checked before every
 action — discovery, replay, recovery actions, and human console commands
 alike. The policy is data (`policy.json`): allowed origins, allowed/blocked
-path prefixes, allowed action types. Violations are loud failures, never
+path prefixes, allowed action types. In addition to pre-action checks, the
+gate intercepts every browser request. This closes the redirect/form-action
+gap: a click on an allowed page cannot send a request to a forbidden origin
+or route before the next action check. Violations are loud failures, never
 retries.
 
 Risky actions are classified by pattern over the control's accessible name
@@ -158,14 +161,24 @@ per-invocation `confirm_risky` sign-off, otherwise it escalates to a human
 instead of submitting.
 
 Data handling: artifacts contain templates, not values, so PII never
-persists there. Logs and DOM snapshots pass through a redactor at the single
-write boundary — declared identifier params are masked, declared secrets are
-erased and never persisted anywhere, and pattern scrubbing (SSN, account
-numbers, phone, card-like digit runs) applies regardless of declarations.
-Replay still *returns* real outputs to the caller (it must — that is the
-point), with output sensitivity declared in the schema so a production
-caller knows what it is holding. Screenshots are stored unredacted — with
-synthetic data here; production would need visual masking (see Cuts).
+persists there. Sensitive discovery inputs are exposed to the model only as
+secure `{param}` tokens and substituted locally when the approved UI action
+runs; page observations are scrubbed before they enter the model context.
+Logs and DOM snapshots pass through a redactor at the single write boundary —
+declared identifiers are masked, secrets are erased, and pattern scrubbing
+(SSN, account numbers, phone, dates, addresses, card-like digit runs, and
+generated confirmation references) applies regardless of declarations.
+Sensitive output values are registered when extracted and prior text evidence
+is re-scrubbed in case the value first appeared in a URL. Screenshot capture
+masks matching DOM regions and fails closed rather than persisting an
+unmasked bitmap. Replay still *returns* the real output in memory to the
+authorized caller, while the persisted `result.json` contains only the
+redacted representation.
+
+The demo uses synthetic data and Anthropic for discovery. A production bank
+deployment would additionally require an institution-approved private model
+endpoint and retention/training controls; the tokenization and observation
+minimization here are the application-side half of that boundary.
 
 ## Cuts
 
@@ -173,8 +186,8 @@ Deliberately not built: any scaling infrastructure (queues, workers,
 multi-tenant plumbing); a real operator UI (console only — the transfer
 mechanism is the point); desktop/screenshot surface drivers (designed for at
 the snapshot/resolve/probe seam, not implemented); artifact
-canonicalization across tenant variants (designed above); screenshot
-redaction; artifact approval workflow (draft → reviewed → approved for
+canonicalization across tenant variants (designed above); artifact approval
+workflow (draft → reviewed → approved for
 unattended replay) — today `--confirm-risky` stands in for the caller-side
 half of that.
 

@@ -104,6 +104,7 @@ class OperatorConsole:
                 elif cmd == "goto":
                     self.gate.check_action("navigate", rest)
                     self.page.goto(rest)
+                    self.gate.check_url(self.page.url)
                     self._say(f"now at {self.page.url}")
                 elif cmd in ("click", "fill", "select"):
                     snapshot = snapshot or take_snapshot(self.page)
@@ -122,6 +123,7 @@ class OperatorConsole:
                         handle.fill(value)
                     else:
                         handle.select_option(value)
+                    self.gate.check_url(self.page.url)
                     snapshot = None  # page likely changed
                     self._say(f"ok — now at {self.page.url}")
                 elif cmd in ("approve", "deny", "resume", "abort"):

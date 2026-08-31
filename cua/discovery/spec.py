@@ -73,9 +73,24 @@ class GoalSpec(BaseModel):
         return cls.model_validate(json.loads(Path(path).read_text()))
 
     def goal_with_values(self) -> str:
+        """Render model inputs without exposing regulated values.
+
+        Sensitive parameters are represented as tokens. The discovery
+        executor substitutes their concrete values only when an approved UI
+        action runs, so the model never needs the raw identifier or secret.
+        """
         lines = [self.goal, "", "Concrete values for this run:"]
         for p in self.inputs:
-            lines.append(f"  {p.name} = {p.value}")
+            rendered = (
+                p.value
+                if p.sensitivity == Sensitivity.PUBLIC
+                else "{" + p.name + "} (secure runtime token)"
+            )
+            lines.append(f"  {p.name} = {rendered}")
+        lines.append(
+            "Use secure runtime tokens exactly as shown when filling a "
+            "sensitive input; the executor substitutes them locally."
+        )
         if self.outputs:
             lines.append("")
             lines.append(

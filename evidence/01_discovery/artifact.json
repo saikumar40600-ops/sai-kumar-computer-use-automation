@@ -38,7 +38,7 @@
     },
     {
       "name": "initial_deposit",
-      "kind": "string",
+      "kind": "number",
       "description": "Initial deposit in dollars; the app requires at least $5.00.",
       "required": true,
       "example": "25.00",

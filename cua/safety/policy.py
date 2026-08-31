@@ -99,6 +99,26 @@ class PolicyGate:
             raise PolicyViolation(f"action type '{action}' is not permitted")
         self.check_url(current_url)
 
+    def protect_context(self, context) -> None:
+        """Enforce the URL policy at the browser request boundary.
+
+        A pre-click check is insufficient: a permitted link, form action, or
+        HTTP redirect can otherwise send data to a forbidden destination
+        before the next action is gated. Routing every browser request through
+        this guard prevents the request from leaving the process at all.
+        """
+
+        def enforce(route) -> None:
+            request = route.request
+            try:
+                self.check_url(request.url)
+            except PolicyViolation:
+                route.abort("blockedbyclient")
+                return
+            route.continue_()
+
+        context.route("**/*", enforce)
+
     def classify(self, action: str, accessible_name: str | None) -> RiskLevel:
         if action in ("click", "press") and accessible_name:
             if any(rx.search(accessible_name) for rx in self._risky):

@@ -3,7 +3,7 @@
   "capability_id": "open_sub_account",
   "capability_version": 1,
   "status": "hard_failure",
-  "started_at": "2026-08-16T05:12:57.381866Z",
+  "started_at": "2026-08-16T05:12:52.014669Z",
   "finished_at": "2026-08-16T05:12:57.381867Z",
   "outputs": {},
   "business_outcome": null,
@@ -13,8 +13,8 @@
     "action": "click",
     "expected": "after click, the app shows Member Profile at the expected URL",
     "observed": "url=http://127.0.0.1:5000/member/1***6 title='MCU-CORE-02 ERROR' first_visible_line='*** HOST COMMUNICATION FAILURE ***'",
-    "screenshot_path": "runs/replay-20260816T051251Z-55fe2d/screenshots/002_failure_s02_click_search.png",
-    "dom_snapshot_path": "runs/replay-20260816T051251Z-55fe2d/dom/002_failure_s02_click_search.html"
+    "screenshot_path": "screenshots/002_failure_s02_click_search.png",
+    "dom_snapshot_path": "dom/002_failure_s02_click_search.html"
   },
   "recoveries": [],
   "steps": [
@@ -33,6 +33,6 @@
       "duration_ms": 5256
     }
   ],
-  "events_log_path": "runs/replay-20260816T051251Z-55fe2d/events.jsonl",
+  "events_log_path": "events.jsonl",
   "intervention_id": null
 }

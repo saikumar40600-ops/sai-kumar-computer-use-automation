@@ -123,6 +123,10 @@ class Decision:
     raw_assistant_content: list | None = None  # Anthropic content blocks
     tool_use_id: str | None = None
     text: str = ""  # any thinking-out-loud text the model emitted
+    provider_response_id: str | None = None
+    provider_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class Decider(Protocol):
@@ -168,6 +172,17 @@ class AnthropicDecider:
                     raw_assistant_content=[b.model_dump() for b in response.content],
                     tool_use_id=block.id,
                     text=text,
+                    provider_response_id=response.id,
+                    provider_model=response.model,
+                    input_tokens=response.usage.input_tokens,
+                    output_tokens=response.usage.output_tokens,
                 )
         # tool_choice="any" makes this unreachable in practice; treat as blocked.
-        return Decision(tool="blocked", args={"reason": "model returned no tool call"})
+        return Decision(
+            tool="blocked",
+            args={"reason": "model returned no tool call"},
+            provider_response_id=response.id,
+            provider_model=response.model,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+        )

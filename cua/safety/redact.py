@@ -32,6 +32,35 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:\d[ -]?){13,19}\b"), "[NUM]"),
     # US phone numbers
     (re.compile(r"\(\d{3}\)\s?\d{3}-\d{4}"), "[PHONE]"),
+    # Common date-of-birth shape. Dates are conservatively treated as PII in
+    # evidence; callers that need a date receive it through the result
+    # contract rather than a persisted log.
+    (
+        re.compile(
+            r"\b(?:0[1-9]|1[0-2])/(?:0[1-9]|[12]\d|3[01])/(?:19|20)\d{2}\b"
+        ),
+        "[DATE]",
+    ),
+    # Synthetic target's generated confirmation identifiers. This pattern
+    # protects the value before the later READ step has had an opportunity to
+    # register it from the output contract.
+    (re.compile(r"\bSA-\d{4}-\d{4,}\b"), "[CONFIRMATION_REF]"),
+    # Member headings co-locate an identifier and full name. Mask the whole
+    # phrase so the name cannot survive after the identifier itself is
+    # replaced (for example: "Member 1***3 (Marisol Vega)").
+    (
+        re.compile(r"\bMember\s+[A-Za-z0-9*_-]+\s+\([^)]+\)", re.IGNORECASE),
+        "[MEMBER]",
+    ),
+    # US-style street address used by the mock target. This is intentionally
+    # conservative: evidence is more useful with an occasional false positive
+    # than with a persisted postal address.
+    (
+        re.compile(
+            r"\b\d{1,6}\s+[A-Za-z0-9 .'-]+,\s*[A-Za-z .'-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b"
+        ),
+        "[ADDRESS]",
+    ),
 ]
 
 
@@ -59,6 +88,21 @@ class Redactor:
     def register_secret(self, value: str) -> None:
         if value:
             self._secret_values.add(value)
+
+    @property
+    def sensitive_literals(self) -> tuple[str, ...]:
+        """Concrete values that must be visually masked in screenshots.
+
+        Longest-first prevents a short identifier from partially masking a
+        longer secret before the screenshot matcher sees it.
+        """
+        values = set(self._identifier_values) | self._secret_values
+        return tuple(sorted(values, key=len, reverse=True))
+
+    @property
+    def screenshot_pattern_sources(self) -> tuple[str, ...]:
+        """Regex sources mirrored into the browser for visual masking."""
+        return tuple(pattern.pattern for pattern, _ in _PATTERNS)
 
     def scrub(self, text: str) -> str:
         if not text:

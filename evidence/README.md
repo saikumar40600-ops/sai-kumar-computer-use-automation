@@ -2,10 +2,14 @@
 
 All runs below are real: a live Flask instance of `mock_app`, a real headless
 Chromium via Playwright, and — for `01_discovery` — a genuine Anthropic API
-call per decision (model: `claude-sonnet-4-5-20250929`). No step, action, or
-outcome here is scripted or hand-written; these are the actual
-`runs/<run_id>/` directories produced by `python -m cua discover` / `replay`,
-copied verbatim (same `events.jsonl`, screenshots, DOM snapshots).
+call per decision (configured model: `claude-sonnet-4-5`). No step, action, or
+outcome is scripted or hand-written. The files were exported from the actual
+`runs/<run_id>/` directories; sensitive output values were sanitized and
+artifact paths normalized to remain valid inside each evidence directory.
+
+The discovery run was captured before provider response metadata was added to
+the event schema. Current live runs additionally record the provider response
+ID, resolved model, and token usage on every `decide` event.
 
 | Directory | What it shows |
 |---|---|
@@ -32,8 +36,9 @@ copied verbatim (same `events.jsonl`, screenshots, DOM snapshots).
 
 ## Redaction, verified
 
-Member numbers are declared `sensitivity: identifier` in
-`specs/open_sub_account.json`. Across every file in this directory the raw
-values (`10023`, `10456`, `10777`, `99999`) never appear — they are masked
-(e.g. `10023` → `1***3`) in logs, and never appear at all in the capability
-artifact (which stores `{member_id}` templates, not literals).
+Member numbers and confirmation references are declared
+`sensitivity: identifier`. Text evidence masks them (e.g. `10023` → `1***3`),
+and the capability stores `{member_id}` templates rather than run values.
+All personal-looking data in the bundled mock and historical screenshots is
+synthetic. Current screenshot capture visually masks registered identifiers,
+secrets, and regulated-data patterns before writing the PNG.

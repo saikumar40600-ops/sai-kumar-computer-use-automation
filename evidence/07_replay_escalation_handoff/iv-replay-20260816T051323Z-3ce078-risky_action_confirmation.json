@@ -6,7 +6,7 @@
   "message": "step 's07_click_create_sub_account' is classified RISKY (Submit the form by clicking the 'Create Sub-Account' button) and the caller did not pre-confirm (confirm_risky=false). A human must approve or deny.",
   "current_step": "s07_click_create_sub_account",
   "current_url": "http://127.0.0.1:5000/member/1***7/subacct/new",
-  "screenshot_path": "runs/replay-20260816T051323Z-3ce078/screenshots/007_intervention_risky_action_confirmation.png",
+  "screenshot_path": "screenshots/007_intervention_risky_action_confirmation.png",
   "log_excerpt": [
     "{\"seq\": 1, \"ts\": \"2026-08-16T05:13:24.243095+00:00\", \"run_id\": \"replay-20260816T051323Z-3ce078\", \"event\": \"run_started\", \"actor\": \"automation\", \"phase\": \"replay\", \"capability\": \"open_sub_account\", \"version\": 1, \"params\": {\"member_id\": \"1***7\", \"product_type\": \"Vacation Club\", \"nickname\": \"Handoff demo\", \"initial_deposit\": \"30.00\"}}",
     "{\"seq\": 2, \"ts\": \"2026-08-16T05:13:24.351064+00:00\", \"run_id\": \"replay-20260816T051323Z-3ce078\", \"event\": \"step_ok\", \"actor\": \"automation\", \"step\": \"s01_fill_member_no\", \"action\": \"fill\", \"locator\": \"css:input[name=\\\"mno\\\"]\", \"locator_rank\": 0, \"duration_ms\": 63}",

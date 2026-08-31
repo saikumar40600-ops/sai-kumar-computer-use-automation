@@ -15,6 +15,13 @@ operating legacy UIs that have no API:
    every action, and a **human handoff console** can take over the live
    browser session and hand it back.
 
+Safety is enforced at two layers: actions are checked before execution, and
+every browser request is intercepted so a link, form submission, or redirect
+cannot leave the configured origin/routes. Sensitive inputs are represented
+to the discovery model as secure tokens and substituted only at the local
+execution boundary. Persisted text and screenshots are redacted; the in-memory
+result returned to the authorized caller still contains declared outputs.
+
 The target is a bundled mock "legacy" bank back-office app (server-rendered
 tables, no test IDs, injectable runtime faults). See `REPORT.md` for design
 reasoning and `evidence/` for recorded runs.
@@ -94,6 +101,10 @@ Every run (discovery and replay) writes `runs/<run_id>/` with an
 discovery run and replay runs for each outcome class — see
 `evidence/README.md`.
 
+Real Anthropic decisions record the provider response ID, resolved model, and
+token usage in each `decide` event. These fields make a live discovery run
+distinguishable from the scripted decider used by the hermetic test suite.
+
 ## Running without live services
 
 No external services are used at all: the target app is local, and replay
@@ -105,6 +116,9 @@ the real app and a real browser:
 ```bash
 pytest -q
 ```
+
+Before submission, run that command in a normal local terminal (not a
+restricted browser sandbox) and confirm the entire suite passes.
 
 ## Layout
 

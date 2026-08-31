@@ -37,7 +37,7 @@ from cua.escalation.intervention import (
 )
 from cua.runlog import RunLogger
 from cua.safety.policy import PolicyGate, PolicyViolation
-from cua.schema import Capability, RiskLevel, StateProbe
+from cua.schema import Capability, RiskLevel, Sensitivity, StateProbe
 
 EXPECTATION_TIMEOUT_MS = 5000
 
@@ -73,6 +73,15 @@ class DiscoveryAgent:
         self.console = console or OperatorConsole(self.page, gate, run_logger)
         self.recording = Recording()
         self.collected_outputs: dict[str, str] = {}
+        self.gate.protect_context(self.session.context)
+        # Do not rely on a particular CLI construction path for safety. The
+        # agent itself registers sensitive inputs before the first prompt or
+        # evidence write.
+        for param in self.spec.inputs:
+            if param.sensitivity == Sensitivity.IDENTIFIER:
+                self.log.register_identifier(param.value)
+            elif param.sensitivity == Sensitivity.SECRET:
+                self.log.register_secret(param.value)
 
     # ------------------------------------------------------------------ run
 
@@ -90,7 +99,7 @@ class DiscoveryAgent:
                 "content": (
                     "GOAL:\n" + self.spec.goal_with_values()
                     + "\n\nCURRENT PAGE OBSERVATION:\n"
-                    + snapshot.to_prompt_text()
+                    + self._prompt_snapshot(snapshot)
                 ),
             }
         ]
@@ -104,6 +113,12 @@ class DiscoveryAgent:
             self.log.event(
                 "decide", actor="llm", turn=turn, tool=decision.tool,
                 args=decision.args, reasoning=decision.args.get("reason", ""),
+                provider_response_id=decision.provider_response_id,
+                provider_model=decision.provider_model,
+                usage={
+                    "input_tokens": decision.input_tokens,
+                    "output_tokens": decision.output_tokens,
+                },
             )
 
             if decision.tool == "done":
@@ -124,7 +139,7 @@ class DiscoveryAgent:
                     messages, decision,
                     "A human operator intervened on the live session and "
                     "returned control. Continue toward the goal.\n\n"
-                    "CURRENT PAGE OBSERVATION:\n" + snapshot.to_prompt_text(),
+                    "CURRENT PAGE OBSERVATION:\n" + self._prompt_snapshot(snapshot),
                 )
                 continue
 
@@ -146,6 +161,11 @@ class DiscoveryAgent:
 
     def _execute(self, decision: Decision, turn: int) -> tuple[str, object]:
         args = decision.args
+        runtime_args = dict(args)
+        if "url" in runtime_args:
+            runtime_args["url"] = self._substitute_inputs(runtime_args["url"])
+        if "value" in runtime_args:
+            runtime_args["value"] = self._substitute_inputs(runtime_args["value"])
         snapshot = take_snapshot(self.page)
         url_before = self.page.url
 
@@ -163,14 +183,14 @@ class DiscoveryAgent:
                     f"ERROR: ref {args.get('ref')!r} does not exist in the "
                     "current observation. Re-read the observation and use a "
                     "valid ref.\n\nCURRENT PAGE OBSERVATION:\n"
-                    + snapshot.to_prompt_text(),
+                    + self._prompt_snapshot(snapshot),
                     snapshot,
                 )
 
         try:
             self.gate.check_action(
                 decision.tool if decision.tool != "read" else "read",
-                args["url"] if decision.tool == "navigate" else url_before,
+                runtime_args["url"] if decision.tool == "navigate" else url_before,
             )
         except PolicyViolation as exc:
             self.log.event("policy_blocked", actor="policy", turn=turn,
@@ -206,19 +226,31 @@ class DiscoveryAgent:
         success_text = args.get("success_text")
         try:
             if decision.tool == "navigate":
-                self.page.goto(args["url"])
+                self.page.goto(runtime_args["url"])
             elif decision.tool == "click":
                 self.page.locator(element.css_path).click()
             elif decision.tool == "fill":
                 handle = self.page.locator(element.css_path)
-                handle.fill(args["value"])
-                if handle.input_value() != args["value"]:
+                handle.fill(runtime_args["value"])
+                if handle.input_value() != runtime_args["value"]:
                     raise RuntimeError("read-back after fill did not match")
             elif decision.tool == "select":
-                self.page.locator(element.css_path).select_option(args["value"])
+                self.page.locator(element.css_path).select_option(runtime_args["value"])
             elif decision.tool == "read":
                 value = self.page.locator(element.css_path).inner_text().strip()
+                declared = next(
+                    (o for o in self.spec.outputs if o.name == args["output_name"]),
+                    None,
+                )
+                if declared and declared.sensitivity == Sensitivity.IDENTIFIER:
+                    self.log.register_identifier(value)
+                elif declared and declared.sensitivity == Sensitivity.SECRET:
+                    self.log.register_secret(value)
                 self.collected_outputs[args["output_name"]] = value
+            # Defense in depth after an action. The request interceptor blocks
+            # forbidden traffic before it leaves; this verifies final state in
+            # case a browser-internal transition did not emit a routed request.
+            self.gate.check_url(self.page.url)
         except Exception as exc:
             self.log.event("act_failed", actor="automation", turn=turn,
                            tool=decision.tool, error=str(exc))
@@ -226,7 +258,7 @@ class DiscoveryAgent:
             snapshot = take_snapshot(self.page)
             return (
                 f"ACTION FAILED: {exc}. The page may have changed.\n\n"
-                "CURRENT PAGE OBSERVATION:\n" + snapshot.to_prompt_text(),
+                "CURRENT PAGE OBSERVATION:\n" + self._prompt_snapshot(snapshot),
                 snapshot,
             )
 
@@ -240,7 +272,7 @@ class DiscoveryAgent:
 
         action = ExecutedAction(
             tool=decision.tool,
-            args=args,
+            args=runtime_args,
             element=element,
             url_before=url_before,
             url_after=self.page.url,
@@ -270,11 +302,22 @@ class DiscoveryAgent:
             status = f"OK — recorded output {args['output_name']!r}."
         return (
             f"{status}\n\nCURRENT PAGE OBSERVATION:\n"
-            + snapshot.to_prompt_text(),
+            + self._prompt_snapshot(snapshot),
             snapshot,
         )
 
     # ------------------------------------------------------------- plumbing
+
+    def _prompt_snapshot(self, snapshot) -> str:
+        """Minimize regulated data before an observation reaches the model."""
+        return self.log.redactor.scrub(snapshot.to_prompt_text())
+
+    def _substitute_inputs(self, value: str) -> str:
+        """Resolve model-visible input tokens only at the execution boundary."""
+        out = value
+        for param in self.spec.inputs:
+            out = out.replace("{" + param.name + "}", param.value)
+        return out
 
     def _append_exchange(
         self, messages: list[dict], decision: Decision, result_text: str

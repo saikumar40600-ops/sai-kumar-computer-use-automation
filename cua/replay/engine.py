@@ -31,6 +31,7 @@ three-bucket contract:
 from __future__ import annotations
 
 import time
+from decimal import Decimal, InvalidOperation
 
 from cua.browser import (
     BrowserSession,
@@ -57,6 +58,7 @@ from cua.safety.policy import PolicyGate, PolicyViolation
 from cua.schema import (
     ActionType,
     Capability,
+    ParamKind,
     RecoveryActionKind,
     RiskLevel,
     Sensitivity,
@@ -94,11 +96,14 @@ class ReplayEngine:
         self._step_reports: list[StepReport] = []
         self._outputs: dict[str, str] = {}
         self._intervention_id: str | None = None
+        self._started_at = None
+        self.gate.protect_context(self.session.context)
 
     # ------------------------------------------------------------------ api
 
     def run(self, params: dict[str, str]) -> ReplayResult:
         started = utc_now()
+        self._started_at = started
         self._validate_params(params)
         self.log.event(
             "run_started", actor="automation", phase="replay",
@@ -110,13 +115,17 @@ class ReplayEngine:
         try:
             self.gate.check_url(entry_url)
             self.page.goto(entry_url)
-        except (PolicyViolation, Exception) as exc:
-            if isinstance(exc, PolicyViolation):
-                raise
-            return self._hard_failure(
-                started, self.cap.steps[0],
-                expected=f"entry page loads at {self.cap.entry_url_template}",
-                observed=f"navigation error: {exc}",
+        except Exception as exc:
+            return self._finalize(
+                started,
+                self._hard_failure(
+                    started, self.cap.steps[0],
+                    expected=(
+                        "a policy-compliant entry page loads at "
+                        f"{self.cap.entry_url_template}"
+                    ),
+                    observed=f"navigation or policy error: {exc}",
+                ),
             )
 
         for step in self.cap.steps:
@@ -134,7 +143,7 @@ class ReplayEngine:
             outputs=self._outputs,
             recoveries=self._recoveries,
             steps=self._step_reports,
-            events_log_path=str(self.log.events_path),
+            events_log_path=self.log.relative_path(self.log.events_path),
             intervention_id=self._intervention_id,
         )
         self.log.event("run_succeeded", actor="automation",
@@ -164,7 +173,14 @@ class ReplayEngine:
             if step.action == ActionType.NAVIGATE
             else self.page.url
         )
-        self.gate.check_action(step.action.value, action_url)
+        try:
+            self.gate.check_action(step.action.value, action_url)
+        except PolicyViolation as exc:
+            return self._hard_failure(
+                None, step,
+                expected="step remains inside the configured safety policy",
+                observed=f"policy blocked action: {exc}",
+            )
 
         if step.risk == RiskLevel.RISKY and not self.confirm_risky:
             resolution = self._escalate(
@@ -198,13 +214,29 @@ class ReplayEngine:
                         observed="read-back mismatch after fill",
                     )
             elif step.action == ActionType.SELECT:
-                handle.select_option(self._substitute(step.value_template, params))
+                value = self._substitute(step.value_template, params)
+                handle.select_option(value)
+                if handle.input_value() != value:
+                    return self._hard_failure(
+                        None, step,
+                        expected="selected option read-back equals the requested value",
+                        observed="read-back mismatch after select",
+                    )
             elif step.action == ActionType.PRESS:
-                handle.press(step.value_template or "Enter")
+                handle.press(self._substitute(step.value_template, params) or "Enter")
             elif step.action == ActionType.READ:
                 value = handle.inner_text().strip()
                 if step.output_name:
+                    declared = next(
+                        (o for o in self.cap.outputs if o.name == step.output_name),
+                        None,
+                    )
+                    if declared and declared.sensitivity == Sensitivity.IDENTIFIER:
+                        self.log.register_identifier(value)
+                    elif declared and declared.sensitivity == Sensitivity.SECRET:
+                        self.log.register_secret(value)
                     self._outputs[step.output_name] = value
+            self.gate.check_url(self.page.url)
         except Exception as exc:
             return self._classify_or_fail(
                 step, report,
@@ -278,7 +310,7 @@ class ReplayEngine:
                     capability_id=self.cap.capability_id,
                     capability_version=self.cap.version,
                     status=ReplayStatus.BUSINESS_OUTCOME,
-                    started_at=utc_now(),
+                    started_at=self._started_at or utc_now(),
                     finished_at=utc_now(),
                     business_outcome=BusinessOutcomeResult(
                         code=outcome.code,
@@ -287,7 +319,7 @@ class ReplayEngine:
                     ),
                     recoveries=self._recoveries,
                     steps=self._step_reports,
-                    events_log_path=str(self.log.events_path),
+                    events_log_path=self.log.relative_path(self.log.events_path),
                 )
 
         # Bucket b — known recoverable condition?
@@ -304,7 +336,14 @@ class ReplayEngine:
                     "promoting to hard failure",
                 )
             self._recovery_counts[rule.id] = count + 1
-            self._apply_recovery(rule)
+            try:
+                self._apply_recovery(rule)
+            except Exception as exc:
+                return self._hard_failure(
+                    None, step,
+                    expected=f"recovery rule {rule.id!r} executes safely",
+                    observed=f"recovery raised: {exc}",
+                )
             event = RecoveryEvent(
                 rule_id=rule.id, at_step_id=step.id,
                 description=rule.description, application_count=count + 1,
@@ -353,7 +392,10 @@ class ReplayEngine:
         elif rule.action_kind == RecoveryActionKind.RELOAD:
             self.page.reload()
         elif rule.action_kind == RecoveryActionKind.WAIT_RETRY:
-            self.page.wait_for_timeout(1000)
+            # The caller immediately re-evaluates the step checkpoint using
+            # its condition-based timeout budget; no blind sleep is needed.
+            pass
+        self.gate.check_url(self.page.url)
 
     # ------------------------------------------------------------- plumbing
 
@@ -364,10 +406,21 @@ class ReplayEngine:
             value = params.get(p.name)
             if value is None:
                 continue
+            if p.kind == ParamKind.NUMBER:
+                try:
+                    parsed = Decimal(value)
+                except (InvalidOperation, ValueError):
+                    raise ParamError(
+                        f"parameter {p.name!r} must be a finite number"
+                    ) from None
+                if not parsed.is_finite():
+                    raise ParamError(
+                        f"parameter {p.name!r} must be a finite number"
+                    )
             if p.sensitivity == Sensitivity.IDENTIFIER:
-                self.log.redactor.register_identifier(value)
+                self.log.register_identifier(value)
             elif p.sensitivity == Sensitivity.SECRET:
-                self.log.redactor.register_secret(value)
+                self.log.register_secret(value)
         unknown = set(params) - {p.name for p in self.cap.inputs}
         if unknown:
             raise ParamError(f"unknown parameter(s): {sorted(unknown)}")
@@ -422,7 +475,7 @@ class ReplayEngine:
             capability_id=self.cap.capability_id,
             capability_version=self.cap.version,
             status=ReplayStatus.HARD_FAILURE,
-            started_at=started or utc_now(),
+            started_at=started or self._started_at or utc_now(),
             finished_at=utc_now(),
             failure=FailureDetail(
                 step_id=step.id,
@@ -435,7 +488,7 @@ class ReplayEngine:
             ),
             recoveries=self._recoveries,
             steps=self._step_reports,
-            events_log_path=str(self.log.events_path),
+            events_log_path=self.log.relative_path(self.log.events_path),
             intervention_id=self._intervention_id,
         )
 
