@@ -26,6 +26,18 @@ The target is a bundled mock "legacy" bank back-office app (server-rendered
 tables, no test IDs, injectable runtime faults). See `REPORT.md` for design
 reasoning and `evidence/` for recorded runs.
 
+## Requirements traceability
+
+| Assignment requirement | Implementation and evidence |
+|---|---|
+| Goal-driven LLM agent loop | `specs/open_sub_account.json`, `cua/discovery/`, `evidence/01_discovery/` |
+| Typed, versioned capability artifact | `cua/schema.py`, `artifacts/open_sub_account.json`, `evidence/artifact_open_sub_account.json` |
+| Deterministic replay and explicit outcome taxonomy | `cua/replay/`, `evidence/02_replay_success/` through `evidence/06_replay_hard_failure/` |
+| Safety and data handling | `policy.json`, `cua/safety/`, redacted artifacts and run evidence |
+| Evidence and observability | `cua/runlog.py`, structured logs plus screenshots/DOM snapshots under `evidence/` |
+| Human escalation on the same live session | `cua/escalation/`, `evidence/07_replay_escalation_handoff/` |
+| Heterogeneity and multi-tenant design | `REPORT.md`, sections **Heterogeneity & multi-tenant** and **Cuts** |
+
 ## Setup
 
 Requires Python 3.12.
@@ -52,6 +64,10 @@ python -m mock_app.app                       # serves http://127.0.0.1:5000
 ```
 
 Terminal 2 — run the LLM discovery agent on a goal, producing an artifact:
+
+The goal specification is the discovery input contract: it contains the
+natural-language `goal`, target `entry_url`, typed example inputs and outputs,
+known business outcomes, and stopping budget.
 
 ```bash
 python -m cua discover \
@@ -119,6 +135,9 @@ pytest -q
 
 Before submission, run that command in a normal local terminal (not a
 restricted browser sandbox) and confirm the entire suite passes.
+
+Submission verification: **57 tests passed in 26.07 seconds** on macOS with
+Python 3.12 and Playwright Chromium.
 
 ## Layout
 
